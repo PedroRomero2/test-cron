@@ -52,7 +52,6 @@ def construir(datos, ahora, forzar):
             lineas.append(f"⚠️ Datos de hace {dias} días: el PC no se ha conectado desde el {act:%d/%m}.")
     except (KeyError, ValueError, TypeError):
         pass
-    lineas.append(f"🕒 {ahora:%H:%M}" + ("  (envío de prueba desde GitHub)" if forzar else ""))
     return "\n".join(lineas)
 
 
