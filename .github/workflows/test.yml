@@ -1,17 +1,47 @@
-name: test-cron
+name: Resumen diario
+
 on:
   schedule:
+    # Cada 5 minutos (en los minutos 4, 9, 14... para evitar las horas de más carga de GitHub) entre las
+    # 03:00 y las 05:59 UTC, de lunes a viernes = 04:00-06:59 en invierno y 05:00-07:59 en verano (hora de
+    # España). El script decide si toca enviar según datos.json y solo envía una vez al día.
+    # Para otra franja, cambia "3-5" (horas en UTC).
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      forzar:
+        description: "Enviar ahora, sin esperar a la hora configurada (prueba)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: resumen
+  cancel-in-progress: false
+
 jobs:
-  ping:
+  enviar:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - name: Enviar a Telegram
+      - uses: actions/checkout@v5
+
+      - name: Enviar el resumen si toca
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: ${{ secrets.TG_CHAT }}
+          FORZAR: ${{ inputs.forzar }}
+        run: python3 resumen.py
+
+      - name: Guardar que ya se envió hoy
         run: |
-          curl -s "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${TG_CHAT}" \
-            --data-urlencode "text=⏰ test-cron ${GITHUB_EVENT_NAME} $(date -u +%H:%M:%S) UTC"
+          if [ -n "$(git status --porcelain estado.json)" ]; then
+            git config user.name "parkingbot-aviso"
+            git config user.email "parkingbot-aviso@users.noreply.github.com"
+            git add estado.json
+            git commit -m "Resumen enviado"
+            git pull --rebase --autostash
+            git push
+          fi
