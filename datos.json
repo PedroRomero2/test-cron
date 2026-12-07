@@ -1,6 +1,6 @@
 {
  "v": 1,
- "actualizado": "2026-12-04T08:41:22+01:00",
+ "actualizado": "2026-12-07T11:10:54+01:00",
  "activo": true,
  "hora": "04:03",
  "dias": [
@@ -12,10 +12,6 @@
  ],
  "zona": "Europe/Madrid",
  "reservas": [
-  {
-   "fecha": "2026-12-04",
-   "plaza": "03"
-  },
   {
    "fecha": "2026-12-07",
    "plaza": "27"
