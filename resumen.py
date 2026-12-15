@@ -7,6 +7,7 @@ tu PC cada vez que cambian tus reservas o la configuración. No necesita librer�
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 DATOS, ESTADO = Path("datos.json"), Path("estado.json")
 DIAS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+MAX_ESPERA_S = 5 * 3600 + 40 * 60   # esperar como mucho 5 h 40 min (el trabajo admite 6 h)
 MAX_TARDE_S = 3 * 3600          # si GitHub se retrasa más de 3 h, ese día no se envía
 DATOS_VIEJOS_D = 3              # aviso si el PC lleva más de 3 días sin sincronizar
 
@@ -77,41 +79,69 @@ def enviar(texto):
     sys.exit(f"No se pudo enviar el mensaje ({ultimo}).")
 
 
+def estado_de(ahora, datos, estado):
+    """Decide qué hacer. Devuelve (acción, segundos): 'enviar', 'esperar' (segundos hasta la hora) o 'nada'."""
+    if not datos.get("activo"):
+        return "nada", "Resumen desactivado en ParkingBot."
+    if ahora.isoweekday() not in datos.get("dias", []):
+        return "nada", "Hoy no es un día marcado."
+    try:
+        h, m = (int(x) for x in str(datos["hora"]).split(":")[:2])
+    except (KeyError, ValueError):
+        sys.exit("La hora del resumen en datos.json no es válida.")
+    if estado.get("ultimo") == ahora.date().isoformat():
+        return "nada", "Ya se envió hoy."
+    tarde = (ahora - dt.datetime.combine(ahora.date(), dt.time(h, m), tzinfo=ahora.tzinfo)).total_seconds()
+    if tarde < 0:
+        if -tarde <= MAX_ESPERA_S:
+            return "esperar", -tarde
+        return "nada", "Aún es pronto: falta más de lo que este trabajo puede esperar."
+    if tarde > MAX_TARDE_S:
+        return "nada", "Pasó la hora hace demasiado: hoy no se envía."
+    return "enviar", 0
+
+
+def cargar():
+    datos = json.loads(DATOS.read_text(encoding="utf-8"))
+    estado = json.loads(ESTADO.read_text(encoding="utf-8")) if ESTADO.exists() else {}
+    return datos, estado, dt.datetime.now(ZoneInfo(datos.get("zona") or "Europe/Madrid"))
+
+
+def dormir(segundos):
+    fin = time.time() + segundos
+    while time.time() < fin:
+        time.sleep(min(60, max(0, fin - time.time())))
+
+
 def main():
     forzar = os.environ.get("FORZAR", "").strip().lower() == "true"
     if not DATOS.exists():
         sys.exit("Todavía no hay datos.json: pulsa «Sincronizar con GitHub» en ParkingBot.")
-    datos = json.loads(DATOS.read_text(encoding="utf-8"))
-    ahora = dt.datetime.now(ZoneInfo(datos.get("zona") or "Europe/Madrid"))
-    hoy = ahora.date().isoformat()
-    estado = json.loads(ESTADO.read_text(encoding="utf-8")) if ESTADO.exists() else {}
+    datos, estado, ahora = cargar()
 
     if not forzar:
-        if not datos.get("activo"):
-            print("Resumen desactivado en ParkingBot.")
+        accion, dato = estado_de(ahora, datos, estado)
+        if accion == "nada":
+            print(dato)
             return
-        if ahora.isoweekday() not in datos.get("dias", []):
-            print("Hoy no es un día marcado.")
-            return
-        try:
-            h, m = (int(x) for x in str(datos["hora"]).split(":")[:2])
-        except (KeyError, ValueError):
-            sys.exit("La hora del resumen en datos.json no es válida.")
-        tarde = (ahora - dt.datetime.combine(ahora.date(), dt.time(h, m), tzinfo=ahora.tzinfo)).total_seconds()
-        if tarde < 0:
-            print("Aún no es la hora.")
-            return
-        if tarde > MAX_TARDE_S:
-            print("Pasó la hora hace demasiado: hoy no se envía.")
-            return
-        if estado.get("ultimo") == hoy:
-            print("Ya se envió hoy.")
-            return
+        if accion == "esperar":
+            # GitHub lanza el cron a horas sueltas: si llega antes de la hora, este trabajo espera aquí
+            print(f"Son las {ahora:%H:%M}: espero {dato / 60:.0f} min hasta la hora del resumen.")
+            dormir(dato)
+            try:   # datos y estado frescos tras la espera
+                subprocess.run(["git", "pull", "--ff-only", "--quiet"], check=False, timeout=60)
+            except Exception:
+                pass
+            datos, estado, ahora = cargar()
+            accion, dato = estado_de(ahora, datos, estado)
+            if accion != "enviar":
+                print(dato if accion == "nada" else "Todavía no es la hora tras esperar.")
+                return
 
     enviar(construir(datos, ahora, forzar))
     print("Mensaje enviado.")
     if not forzar:
-        ESTADO.write_text(json.dumps({"ultimo": hoy}), encoding="utf-8")
+        ESTADO.write_text(json.dumps({"ultimo": ahora.date().isoformat()}), encoding="utf-8")
 
 
 if __name__ == "__main__":
